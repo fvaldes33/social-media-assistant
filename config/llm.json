@@ -1,11 +1,15 @@
 {
   "researchModel": {
     "provider": "perplexity",
-    "model": "sonar-pro"
+    "model": "sonar"
   },
   "generationModel": {
     "provider": "google",
     "model": "gemini-3-pro-preview"
+  },
+  "generationModelFast": {
+    "provider": "groq",
+    "model": "openai/gpt-oss-120b"
   },
   "imageGenerationModel": {
     "provider": "replicate",

@@ -23,8 +23,9 @@ function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   const validateEmail = (email: string) => {
-    if (!email.endsWith("@momwise.ai")) {
-      return "Only @momwise.ai emails are allowed";
+    const allowedDomain = import.meta.env.VITE_ALLOWED_EMAIL_DOMAIN;
+    if (allowedDomain && !email.endsWith(`@${allowedDomain}`)) {
+      return `Only @${allowedDomain} emails are allowed`;
     }
     return null;
   };
@@ -95,7 +96,9 @@ function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
-          <CardTitle className="text-2xl font-bold">Momwise SMM</CardTitle>
+          <CardTitle className="text-2xl font-bold">
+            {import.meta.env.VITE_APP_NAME || 'Social Media Manager'}
+          </CardTitle>
           <CardDescription>
             Sign in to manage your social media content
           </CardDescription>
@@ -115,7 +118,7 @@ function LoginPage() {
                     id="signin-email"
                     name="email"
                     type="email"
-                    placeholder="you@momwise.ai"
+                    placeholder={`you@${import.meta.env.VITE_ALLOWED_EMAIL_DOMAIN || 'example.com'}`}
                     required
                   />
                 </div>
@@ -155,7 +158,7 @@ function LoginPage() {
                     id="signup-email"
                     name="email"
                     type="email"
-                    placeholder="you@momwise.ai"
+                    placeholder={`you@${import.meta.env.VITE_ALLOWED_EMAIL_DOMAIN || 'example.com'}`}
                     required
                   />
                 </div>
@@ -179,9 +182,11 @@ function LoginPage() {
             </TabsContent>
           </Tabs>
 
-          <p className="mt-4 text-center text-xs text-muted-foreground">
-            Only @momwise.ai emails are allowed
-          </p>
+          {import.meta.env.VITE_ALLOWED_EMAIL_DOMAIN && (
+            <p className="mt-4 text-center text-xs text-muted-foreground">
+              Only @{import.meta.env.VITE_ALLOWED_EMAIL_DOMAIN} emails are allowed
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

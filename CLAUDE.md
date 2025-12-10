@@ -50,7 +50,7 @@ bun run cf-typegen
 
 1. **Post Generation** (`src/server/services/llm.ts`):
    - Perplexity Sonar researches current Instagram/TikTok trends
-   - Google Gemini 3 Pro generates posts based on `config/brand.json` and trends
+   - Google Gemini 3 Pro generates posts based on brand config from database and trends
    - Returns structured data matching `generatedPostSchema`
 
 2. **Image Generation** (`src/server/services/images.ts`):
@@ -67,6 +67,11 @@ bun run cf-typegen
 
 Key tables:
 - **user/session/account/verification**: Better Auth tables
+- **brand_config**: Single-row table (id=1) storing global brand configuration:
+  - Basic info: `name`, `persona`, `audience`
+  - Voice & content: `voiceAdjectives`, `contentPillars`, `topics`, `bannedPhrases` (JSON arrays stored as text)
+  - Colors: `primaryColor`, `secondaryColor`, `tertiaryColor` (hex values)
+  - Settings: `postCountPerDay`
 - **posts**: Main content table with JSON fields:
   - `hashtags`: `string[]` serialized as text
   - `history`: Variation history with text/image alternatives
@@ -76,6 +81,7 @@ Important types:
 - `PostWithRelations`: Includes user relations for creators/approvers
 - `VariationHistory`: Tracks all text/image variations with feedback
 - `ParsedPost`: Client-safe post with parsed JSON fields
+- `ParsedBrandConfig`: Brand config with parsed JSON arrays (voiceAdjectives, contentPillars, topics, bannedPhrases)
 
 ### Server Services
 
@@ -84,15 +90,28 @@ All AI/image operations go through service layer:
 - `images.ts`: Replicate API, R2 uploads, image deletion
 - `text-card.ts`: Canvas-based text card generation
 - `posts.ts`: Business logic for CRUD and workflow
+- `brand-config.ts`: Brand configuration with 5-minute cache, JSON parsing for arrays
 - `user.ts`: User management helpers
 
 ### Configuration
 
-**`config/brand.json`**: Single source of truth for content generation
-- Brand voice, tone, persona
-- Content pillars and banned phrases
-- Used in LLM system prompts
-- Changing this file affects all generated content
+**Brand Configuration** (Database-based):
+- Stored in `brand_config` table (single row, id=1)
+- Editable via Settings UI at `/settings`
+- Includes brand voice, tone, persona, content pillars, banned phrases, and brand colors
+- Used in LLM system prompts for content generation
+- Changes affect all newly generated posts (existing posts unchanged)
+- Service layer (`src/server/services/brand-config.ts`):
+  - `getBrandConfig()`: Fetches config with 5-minute cache
+  - `updateBrandConfig()`: Updates config and invalidates cache
+  - JSON arrays (voiceAdjectives, contentPillars, topics, bannedPhrases) are parsed automatically
+- Server functions (`src/server/functions/brand-config.ts`):
+  - `getBrandConfigFn`: GET handler with auth middleware
+  - `updateBrandConfigFn`: POST handler with Zod validation
+
+**Legacy `config/brand.json`**:
+- Kept for reference but no longer used in runtime
+- Brand config now managed through database
 
 ### Authentication
 
@@ -114,6 +133,8 @@ Better Auth setup in `src/server/auth.ts`:
 - `DATABASE`: D1 database
 - `BUCKET`: R2 bucket
 - `CDN_URL`: R2 public domain
+- `VITE_ALLOWED_EMAIL_DOMAIN`: Email domain restriction (e.g., "example.com")
+- `VITE_APP_NAME`: Application name shown on login page
 
 Access in code via `env` from `cloudflare:workers`.
 
@@ -122,6 +143,8 @@ Access in code via `env` from `cloudflare:workers`.
 TanStack Start file-based routing in `src/routes/`:
 - Routes auto-generate to `src/routeTree.gen.ts`
 - Root layout: `src/routes/__root.tsx` (includes TanStack devtools)
+- Dashboard: `src/routes/index.tsx` (main content manager)
+- Settings: `src/routes/settings.tsx` (brand configuration with TanStack Form)
 - API routes: `src/routes/api/auth/$.ts` (Better Auth catch-all)
 
 Path aliases via `@/*` map to `./src/*` (vite-tsconfig-paths plugin).
@@ -151,12 +174,13 @@ Always clean up R2 objects:
 
 ## Common Gotchas
 
-- **JSON columns**: `hashtags` and `history` are stored as text, transform on read/write
+- **JSON columns**: `hashtags` and `history` in posts table, plus `voiceAdjectives`, `contentPillars`, `topics`, `bannedPhrases` in brand_config are stored as text - transform on read/write
 - **Timestamps**: Use `mode: "timestamp"` for Date objects, `mode: "timestamp_ms"` for milliseconds
 - **R2 cleanup**: Don't orphan images - delete from R2 when removing posts
 - **Auth context**: User from Better Auth session, access via `auth.getSession()`
 - **Cloudflare env**: Access bindings via `env` from `cloudflare:workers`, not `process.env`
-- **Brand config**: Changes to `config/brand.json` require regenerating posts to take effect
+- **Brand config**: Stored in database with 5-minute cache - changes via Settings UI only affect newly generated posts
+- **Single-row table**: brand_config uses id=1 with autoIncrement disabled to enforce single global config
 
 ## Testing
 

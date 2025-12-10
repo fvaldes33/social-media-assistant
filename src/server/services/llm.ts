@@ -2,10 +2,12 @@ import { generateObject, generateText, type LanguageModel } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { perplexity } from "@ai-sdk/perplexity";
 import { google } from "@ai-sdk/google";
-import { z } from "zod";
-import brandConfig from "../../../config/brand.json";
+import { groq } from "@ai-sdk/groq";
+import { toJSONSchema, z } from "zod";
 import config from "../../../config/llm.json";
-import type { ToneOption, ImageStyle } from "../db/schema";
+import type { ToneOption, MediaConfig, Style } from "../db/schema";
+import { mediaConfigSchema } from "../db/schema";
+import { getBrandConfig } from "./brand-config";
 
 // ============================================================================
 // Types
@@ -23,51 +25,62 @@ export const generatedPostSchema = z.object({
   hashtags: z
     .array(z.string())
     .describe("5-10 relevant hashtags without the # symbol"),
-  imageStyle: z
-    .enum(["ai-photo", "text-card"])
+  style: z
+    .enum(["ai-image", "text-card"])
     .describe("Whether to generate an AI photo or a text-based card"),
-  imagePrompt: z
-    .string()
-    .describe(
-      "A detailed prompt for image generation (for ai-photo) or the text to display (for text-card)"
-    ),
 });
 
-export const generatedPostsSchema = z.object({
-  posts: z.array(generatedPostSchema).length(brandConfig.postCountPerDay),
-});
+// Note: generatedPostsSchema is now created dynamically based on postCountPerDay from database
 
 export type GeneratedPost = z.infer<typeof generatedPostSchema>;
-export type GeneratedPosts = z.infer<typeof generatedPostsSchema>;
+
+function getModel(provider: string, model: string): LanguageModel {
+  switch (provider) {
+    case "google":
+      return google(model);
+    case "openai":
+      return openai(model);
+    case "perplexity":
+      return perplexity(model);
+    case "groq":
+      return groq(model);
+  }
+  throw new Error(`Unsupported model provider: ${provider}`);
+}
 
 function getResearchModel(): LanguageModel {
-  switch (config.researchModel.provider) {
-    case "perplexity":
-      return perplexity(config.researchModel.model);
-    case "google":
-      return google(config.researchModel.model);
-    case "openai":
-      return openai(config.researchModel.model);
-    default:
-      throw new Error(
-        `Unsupported research model provider: ${config.researchModel.provider}`
-      );
-  }
+  return getModel(config.researchModel.provider, config.researchModel.model);
 }
 
 function getGenerationModel(): LanguageModel {
-  switch (config.generationModel.provider) {
-    case "google":
-      return google(config.generationModel.model);
-    case "openai":
-      return openai(config.generationModel.model);
-    case "perplexity":
-      return perplexity(config.generationModel.model);
-    default:
-      throw new Error(
-        `Unsupported generation model provider: ${config.generationModel.provider}`
-      );
-  }
+  return getModel(
+    config.generationModel.provider,
+    config.generationModel.model
+  );
+}
+
+function getGenerationModelFast(): LanguageModel {
+  return getModel(
+    config.generationModelFast.provider,
+    config.generationModelFast.model
+  );
+}
+
+function createRepairFunction(schema: z.ZodTypeAny) {
+  return async ({ text, error }: { text: string; error: any }) => {
+    const fixedObject = await generateObject({
+      model: getGenerationModelFast(),
+      system:
+        "Please attempt to the fix the following JSON object. Please keep the original reason and confidence scores if possible.",
+      prompt: `Original JSON: ${text}\n\nError: ${error.message}\n\nCause: ${error.cause}\n\nSchema: ${JSON.stringify(
+        toJSONSchema(schema),
+        null,
+        2
+      )}`,
+      schema,
+    });
+    return JSON.stringify(fixedObject.object);
+  };
 }
 
 // ============================================================================
@@ -75,6 +88,8 @@ function getGenerationModel(): LanguageModel {
 // ============================================================================
 
 export async function researchTrends(): Promise<string> {
+  const brandConfig = await getBrandConfig();
+
   const { text } = await generateText({
     model: getResearchModel(),
     prompt: `Research current trending topics and viral content formats on Instagram and TikTok for parenting content creators.
@@ -99,7 +114,9 @@ Provide a concise summary with specific, actionable insights for creating engagi
 // System Prompt
 // ============================================================================
 
-const buildSystemPrompt = (trendResearch?: string) => {
+const buildSystemPrompt = async (trendResearch?: string) => {
+  const brandConfig = await getBrandConfig();
+
   let prompt = `You are a social media content creator for ${brandConfig.name}.
 
 ## Brand Persona
@@ -124,13 +141,12 @@ Draw inspiration from: ${brandConfig.topics.join(", ")}.
 4. Mix up the content pillars across posts
 5. Use relatable, everyday scenarios parents face
 6. End captions with a question or call-to-action when appropriate
-7. Hashtags should be a mix of broad (#parenting) and niche (#lunchboxideas)
+7. Hashtags should be a mix of broad and niche
+8. Never use em-dashes or en-dashes, use regular hyphens
 
-## Image Style Guidelines
-- Use "ai-photo" for lifestyle imagery (families, food, activities)
-- Use "text-card" for quotes, tips lists, or text-heavy content
-- For ai-photo: Write detailed, photorealistic prompts describing the scene
-- For text-card: Write the exact text to display (keep it short and punchy)`;
+  ## Image Style Guidelines
+- Use "ai-image" for lifestyle imagery (families, food, activities)
+- Use "text-card" for quotes, tips, lists, or text-heavy content`;
 
   if (trendResearch) {
     prompt += `
@@ -164,6 +180,7 @@ function createPostsSchema(count: number) {
 export async function generatePosts(
   options: GeneratePostsOptions = { includeTrendResearch: true }
 ): Promise<GeneratedPost[]> {
+  const brandConfig = await getBrandConfig();
   const postCount = options.count ?? brandConfig.postCountPerDay;
 
   // Research trends first if enabled (skip for custom prompts)
@@ -203,14 +220,67 @@ ${trendResearch ? "- Incorporate trending topics and formats from the research" 
 
 Return exactly ${postCount} posts.`;
 
+  const schema = createPostsSchema(postCount);
+
   const { object } = await generateObject({
     model: getGenerationModel(),
-    schema: createPostsSchema(postCount),
-    system: buildSystemPrompt(trendResearch),
+    schema,
+    system: await buildSystemPrompt(trendResearch),
     prompt: userPrompt,
+    experimental_repairText: createRepairFunction(schema),
   });
 
   return object.posts;
+}
+
+// ============================================================================
+// Media Configuration
+// ============================================================================
+
+export async function generateMediaConfig(
+  post: GeneratedPost
+): Promise<MediaConfig> {
+  const brandConfig = await getBrandConfig();
+
+  const { object } = await generateObject({
+    model: getGenerationModel(),
+    schema: mediaConfigSchema,
+    system: `You are an expert social media designer for ${brandConfig.name}.
+
+## Rules for Media Generation
+
+For "ai-image":
+- Create detailed, photorealistic prompts
+- Include lighting, composition, mood, and atmosphere
+- Focus on lifestyle photography that resonates with parents
+
+For "text-card":
+- Explicitly choose the best variant from the list below based on content
+- "clean-authority": Minimal, confident design - general tips and advice
+- "data-card": Bold stats display - when you have numbers/percentages (e.g., "78% of parents...")
+- "quote": Editorial pull quote style - inspirational quotes or memorable sayings
+- "split": Headline + body two-tone design - longer insights with clear headline
+- "insight": Category badge with geometric accents - categorized tips (e.g., [MEAL PREP TIP])
+- "bold-statement": High contrast, commanding - short, punchy declarations (≤8 words)
+- "list": Bullet points or numbered items - step-by-step tips or multi-item lists
+
+- Provide heading (main text, short and punchy)
+- Provide optional subheading for additional context
+- The heading should be the main display text (not the full caption)
+    `,
+    prompt: `Generate the media configuration for this post:
+
+Pillar: ${post.pillar}
+Main Idea: ${post.mainIdea}
+Hook: ${post.hook}
+Caption: ${post.caption}
+Style: ${post.style}
+
+Create the configuration object strictly following the schema for the chosen style ("${post.style}").`,
+    experimental_repairText: createRepairFunction(mediaConfigSchema),
+  });
+
+  return object;
 }
 
 // ============================================================================
@@ -257,7 +327,7 @@ export async function generateTextVariations(
   const { object } = await generateObject({
     model: getGenerationModel(),
     schema: textVariationOutputSchema,
-    system: buildSystemPrompt(),
+    system: await buildSystemPrompt(),
     prompt: `Generate 3 variations of this social media post based on user feedback.
 
 Original Post:
@@ -275,6 +345,7 @@ Requirements:
 - Each variation should feel distinctly different
 - Maintain brand voice and guidelines
 - Return exactly 3 variations`,
+    experimental_repairText: createRepairFunction(textVariationOutputSchema),
   });
 
   return object.variations;
@@ -284,57 +355,54 @@ Requirements:
 // Image Prompt Improvement
 // ============================================================================
 
-export const improvedImagePromptSchema = z.object({
-  imagePrompt: z.string().describe("Detailed image generation prompt"),
-  reasoning: z.string().describe("Brief explanation of changes made"),
-});
-
 export interface GenerateImagePromptInput {
   originalPost: {
     pillar: string;
     mainIdea: string;
     hook: string;
     caption: string;
-    imageStyle: ImageStyle;
-    imagePrompt: string;
+    style: Style;
+    media: MediaConfig;
   };
   userFeedback: string;
 }
 
 export async function generateImprovedImagePrompt(
   input: GenerateImagePromptInput
-): Promise<{ imagePrompt: string; reasoning: string }> {
+): Promise<MediaConfig> {
   const { object } = await generateObject({
     model: getGenerationModel(),
-    schema: improvedImagePromptSchema,
-    system: `You are an expert at creating image generation prompts for social media content.
+    schema: mediaConfigSchema,
+    system: `You are an expert at creating image generation prompts and text card configurations for social media content.
 
-For ai-photo style:
+For ai-image style:
 - Create detailed, photorealistic prompts
 - Include lighting, composition, mood, and atmosphere
 - Focus on lifestyle photography that resonates with parents
 - Describe specific scenes, expressions, and settings
 
 For text-card style:
-- Write the exact text to display
-- Keep it short and punchy (max 15-20 words)
+- Explicitly choose the best variant for the content
+- Write heading (main text, short and punchy)
+- Optionally provide subheading for context
 - Make it quotable and shareable`,
-    prompt: `Improve this image prompt based on user feedback.
+    prompt: `Improve this media configuration based on user feedback.
 
 Post Context:
 - Pillar: ${input.originalPost.pillar}
 - Main Idea: ${input.originalPost.mainIdea}
 - Hook: ${input.originalPost.hook}
 - Caption (excerpt): ${input.originalPost.caption.slice(0, 200)}...
-- Image Style: ${input.originalPost.imageStyle}
+- Style: ${input.originalPost.style}
 
-Current Image Prompt:
-${input.originalPost.imagePrompt}
+Current Media Config:
+${JSON.stringify(input.originalPost.media, null, 2)}
 
 User Feedback:
 ${input.userFeedback}
 
-Generate an improved ${input.originalPost.imageStyle === "ai-photo" ? "photorealistic image prompt" : "text card content"} that addresses the feedback while staying relevant to the post content.`,
+Generate an improved media configuration that addresses the feedback while staying relevant to the post content.`,
+    experimental_repairText: createRepairFunction(mediaConfigSchema),
   });
 
   return object;

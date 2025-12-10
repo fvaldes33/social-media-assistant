@@ -14,11 +14,7 @@ import {
   getImageAsBase64,
   type PostWithRelations,
 } from "../services/posts";
-import {
-  POST_STATUSES,
-  TONE_OPTIONS,
-  type VariationHistory,
-} from "../db/schema";
+import { POST_STATUSES, TONE_OPTIONS } from "../db/schema";
 import { getCurrentUser } from "../services/user";
 import { authMiddleware } from "../middleware/auth";
 
@@ -60,30 +56,9 @@ const generatePostsWithPromptSchema = z.object({
 // Helpers
 // ============================================================================
 
-function parseHashtags(hashtags: string | null): string[] {
-  return hashtags ? JSON.parse(hashtags) : [];
-}
-
-const emptyHistory: VariationHistory = {
-  textVariations: [],
-  imageVariations: [],
-};
-
-function parseHistory(history: string | null): VariationHistory {
-  if (!history) return emptyHistory;
-  try {
-    return JSON.parse(history) as VariationHistory;
-  } catch {
-    return emptyHistory;
-  }
-}
-
+// Posts from service layer are already parsed, no need to parse again
 function parsePost(post: PostWithRelations) {
-  return {
-    ...post,
-    hashtags: parseHashtags(post.hashtags),
-    history: parseHistory(post.history),
-  };
+  return post;
 }
 
 // ============================================================================

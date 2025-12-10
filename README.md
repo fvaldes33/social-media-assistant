@@ -104,10 +104,17 @@ Update `wrangler.jsonc` with your resource IDs:
     "binding": "BUCKET"
   }],
   "vars": {
-    "CDN_URL": "https://your-r2-domain.com"
+    "CDN_URL": "https://your-r2-domain.com",
+    "VITE_ALLOWED_EMAIL_DOMAIN": "example.com",
+    "VITE_APP_NAME": "Social Media Manager"
   }
 }
 ```
+
+**Configuration Variables:**
+- `CDN_URL`: Your R2 custom domain for serving images
+- `VITE_ALLOWED_EMAIL_DOMAIN`: Restrict signups to specific email domain (e.g., "example.com" allows only @example.com emails). Leave empty or omit to allow any email.
+- `VITE_APP_NAME`: Your application name shown on the login page
 
 ### 3. Configure Environment Variables
 

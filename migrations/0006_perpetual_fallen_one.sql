@@ -1,0 +1,1 @@
+ALTER TABLE `posts` ADD `text_card_variant` text;

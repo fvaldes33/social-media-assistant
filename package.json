@@ -52,6 +52,8 @@
 		"@radix-ui/react-use-controllable-state": "^1.2.2",
 		"@tailwindcss/vite": "^4.0.6",
 		"@tanstack/react-devtools": "^0.7.0",
+		"@tanstack/react-form": "^1.27.2",
+		"@tanstack/react-form-devtools": "^0.2.5",
 		"@tanstack/react-router": "^1.132.0",
 		"@tanstack/react-router-devtools": "^1.132.0",
 		"@tanstack/react-router-ssr-query": "^1.131.7",

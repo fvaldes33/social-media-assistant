@@ -8,11 +8,13 @@ import {
   type ToneOption,
   type VariationHistory,
   type TextVariation,
+  type MediaConfig,
 } from "../db";
 import {
   generatePosts as generatePostsWithAI,
   generateTextVariations as generateTextVariationsWithAI,
   generateImprovedImagePrompt,
+  generateMediaConfig,
 } from "./llm";
 import { generateAndUploadImage, deleteImageFromR2 } from "./images";
 import { generateTextCard } from "./text-card";
@@ -22,7 +24,13 @@ import { User } from "better-auth";
 // Types
 // ============================================================================
 
-export interface PostWithRelations extends Post {
+export interface PostWithRelations extends Omit<
+  Post,
+  "hashtags" | "media" | "history"
+> {
+  hashtags: string[];
+  media: MediaConfig;
+  history: VariationHistory;
   creator: User | null;
   approver: User | null;
   rejector: User | null;
@@ -32,6 +40,19 @@ export interface PostWithRelations extends Post {
 export interface GenerateBatchResult {
   batchId: string;
   posts: PostWithRelations[];
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+function parsePostFromDB(rawPost: any): PostWithRelations {
+  return {
+    ...rawPost,
+    hashtags: rawPost.hashtags || [],
+    media: rawPost.media,
+    history: rawPost.history || { textVariations: [], imageVariations: [] },
+  };
 }
 
 // ============================================================================
@@ -60,7 +81,7 @@ export async function listPosts(options?: {
     limit: limit,
     where: and(...conditions),
   });
-  return results;
+  return results.map(parsePostFromDB);
 }
 
 // ============================================================================
@@ -79,7 +100,7 @@ export async function getPost(
     },
     where: eq(posts.id, id),
   });
-  return result;
+  return result ? parsePostFromDB(result) : undefined;
 }
 
 // ============================================================================
@@ -105,63 +126,68 @@ export async function generatePostsBatch(
     count: options?.count,
   });
 
-  // Process each generated post
-  const createdPosts: PostWithRelations[] = [];
+  // Process each generated post (parallelized)
+  const createdPosts: PostWithRelations[] = await Promise.all(
+    generatedContent.map(async (content) => {
+      const postId = nanoid();
 
-  for (const content of generatedContent) {
-    const postId = nanoid();
+      // Generate Media Config
+      const mediaConfig = await generateMediaConfig(content);
 
-    // Generate image based on style
-    let imageUrl: string | null = null;
-    let imageKey: string | null = null;
+      // Generate image based on style
+      const imagePromise = (async () => {
+        try {
+          if (mediaConfig.type === "ai-image") {
+            const uploaded = await generateAndUploadImage(
+              mediaConfig.prompt,
+              postId
+            );
+            return { imageUrl: uploaded.url, imageKey: uploaded.key };
+          } else if (mediaConfig.type === "text-card") {
+            const textCard = await generateTextCard(
+              content.caption,
+              postId,
+              mediaConfig.content
+            );
+            return { imageUrl: textCard.url, imageKey: textCard.key };
+          }
+        } catch (error) {
+          console.error(`Failed to generate image for post ${postId}:`, error);
+        }
+        return { imageUrl: null, imageKey: null };
+      })();
 
-    try {
-      if (content.imageStyle === "ai-photo") {
-        const uploaded = await generateAndUploadImage(
-          content.imagePrompt,
-          postId
-        );
-        imageUrl = uploaded.url;
-        imageKey = uploaded.key;
-      } else {
-        // text-card
-        const textCard = await generateTextCard(content.imagePrompt, postId);
-        imageUrl = textCard.url;
-        imageKey = textCard.key;
-      }
-    } catch (error) {
-      console.error(`Failed to generate image for post ${postId}:`, error);
-      // Continue without image - can be regenerated later
-    }
+      const { imageUrl, imageKey } = await imagePromise;
 
-    // Insert into database
-    const newPost: typeof posts.$inferInsert = {
-      id: postId,
-      pillar: content.pillar,
-      mainIdea: content.mainIdea,
-      hook: content.hook,
-      caption: content.caption,
-      hashtags: JSON.stringify(content.hashtags),
-      imageStyle: content.imageStyle,
-      imagePrompt: content.imagePrompt,
-      imageUrl,
-      imageKey,
-      status: "draft",
-      batchId,
-      createdBy: options?.createdBy?.id ?? null,
-      createdAt: now,
-      updatedAt: now,
-    };
+      // Insert into database
+      const newPost: typeof posts.$inferInsert = {
+        id: postId,
+        pillar: content.pillar,
+        mainIdea: content.mainIdea,
+        hook: content.hook,
+        caption: content.caption,
+        hashtags: content.hashtags,
+        style: content.style,
+        media: mediaConfig,
+        imageUrl,
+        imageKey,
+        status: "draft",
+        batchId,
+        createdBy: options?.createdBy?.id ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    const [post] = await db.insert(posts).values(newPost).returning();
-    createdPosts.push({
-      ...post,
-      creator: options?.createdBy ?? null,
-      approver: null,
-      rejector: null,
-      poster: null,
-    } as PostWithRelations);
-  }
+      const [post] = await db.insert(posts).values(newPost).returning();
+      return parsePostFromDB({
+        ...post,
+        creator: options?.createdBy ?? null,
+        approver: null,
+        rejector: null,
+        poster: null,
+      });
+    })
+  );
 
   return {
     batchId,
@@ -257,20 +283,6 @@ export interface TextVariationResult {
   hashtags: string[];
 }
 
-const emptyHistory: VariationHistory = {
-  textVariations: [],
-  imageVariations: [],
-};
-
-function parseHistory(historyStr: string | null): VariationHistory {
-  if (!historyStr) return emptyHistory;
-  try {
-    return JSON.parse(historyStr) as VariationHistory;
-  } catch {
-    return emptyHistory;
-  }
-}
-
 export async function createTextVariations(
   input: CreateTextVariationsInput
 ): Promise<TextVariationResult[]> {
@@ -284,14 +296,14 @@ export async function createTextVariations(
       mainIdea: post.mainIdea,
       hook: post.hook,
       caption: post.caption,
-      hashtags: post.hashtags ? JSON.parse(post.hashtags) : [],
+      hashtags: post.hashtags || [],
     },
     userFeedback: input.feedback,
     tone: input.tone,
   });
 
-  // Parse existing history
-  const history = parseHistory(post.history);
+  // Get existing history
+  const history = post.history;
 
   // Create variation records
   const variationRecords: TextVariation[] = variations.map((v) => ({
@@ -309,7 +321,7 @@ export async function createTextVariations(
   // Update post with new history
   await db
     .update(posts)
-    .set({ history: JSON.stringify(history), updatedAt: new Date() })
+    .set({ history: history, updatedAt: new Date() })
     .where(eq(posts.id, input.postId));
 
   return variationRecords.map(({ id, hook, caption, hashtags }) => ({
@@ -327,7 +339,7 @@ export async function acceptTextVariation(
   const post = await getPost(postId);
   if (!post) throw new Error("Post not found");
 
-  const history = parseHistory(post.history);
+  const history = post.history;
 
   // Find the variation
   const variation = history.textVariations.find((v) => v.id === variationId);
@@ -345,8 +357,8 @@ export async function acceptTextVariation(
     .set({
       hook: variation.hook,
       caption: variation.caption,
-      hashtags: JSON.stringify(variation.hashtags),
-      history: JSON.stringify(history),
+      hashtags: variation.hashtags,
+      history: history,
       updatedAt: new Date(),
     })
     .where(eq(posts.id, postId));
@@ -369,27 +381,27 @@ export async function regenerateImage(
   const post = await getPost(input.postId);
   if (!post) throw new Error("Post not found");
 
-  // Generate improved prompt using LLM
-  const { imagePrompt } = await generateImprovedImagePrompt({
+  // Generate improved media config using LLM
+  const improvedMedia = await generateImprovedImagePrompt({
     originalPost: {
       pillar: post.pillar,
       mainIdea: post.mainIdea,
       hook: post.hook,
       caption: post.caption,
-      imageStyle: post.imageStyle,
-      imagePrompt: post.imagePrompt,
+      style: post.style,
+      media: post.media,
     },
     userFeedback: input.feedback,
   });
 
-  // Parse existing history
-  const history = parseHistory(post.history);
+  // Get existing history
+  const history = post.history;
 
   // Store current image in history before regenerating
   if (post.imageUrl) {
     history.imageVariations.push({
       id: nanoid(),
-      imagePrompt: post.imagePrompt,
+      media: post.media,
       imageUrl: post.imageUrl,
       imageKey: post.imageKey,
       feedback: "original",
@@ -402,20 +414,32 @@ export async function regenerateImage(
   let imageUrl: string | null = null;
   let imageKey: string | null = null;
 
-  if (post.imageStyle === "ai-photo") {
-    const uploaded = await generateAndUploadImage(imagePrompt, post.id);
-    imageUrl = uploaded.url;
-    imageKey = uploaded.key;
-  } else {
-    const textCard = await generateTextCard(imagePrompt, post.id);
-    imageUrl = textCard.url;
-    imageKey = textCard.key;
+  switch (improvedMedia.type) {
+    case "ai-image":
+      const uploaded = await generateAndUploadImage(
+        improvedMedia.prompt,
+        post.id
+      );
+      imageUrl = uploaded.url;
+      imageKey = uploaded.key;
+      break;
+    case "text-card":
+      const textCard = await generateTextCard(
+        post.caption,
+        post.id,
+        improvedMedia.content
+      );
+      imageUrl = textCard.url;
+      imageKey = textCard.key;
+      break;
+    default:
+      throw new Error("Invalid media type");
   }
 
   // Add new image to history
   history.imageVariations.push({
     id: nanoid(),
-    imagePrompt,
+    media: improvedMedia,
     imageUrl,
     imageKey,
     feedback: input.feedback,
@@ -427,10 +451,10 @@ export async function regenerateImage(
   await db
     .update(posts)
     .set({
-      imagePrompt,
+      media: improvedMedia,
       imageUrl,
       imageKey,
-      history: JSON.stringify(history),
+      history: history,
       updatedAt: new Date(),
     })
     .where(eq(posts.id, input.postId));

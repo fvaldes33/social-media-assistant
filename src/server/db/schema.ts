@@ -5,6 +5,130 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { z } from "zod";
 
 // ============================================================================
+// Enums / Constants
+// ============================================================================
+
+export const STYLES = ["ai-image", "text-card"] as const;
+export type Style = (typeof STYLES)[number];
+
+export const CARD_VARIANTS = [
+  "clean-authority",
+  "data-card",
+  "quote",
+  "split",
+  "insight",
+  "bold-statement",
+  "list",
+] as const;
+export type CardVariant = (typeof CARD_VARIANTS)[number];
+
+export const POST_STATUSES = [
+  "draft",
+  "approved",
+  "rejected",
+  "posted",
+] as const;
+export type PostStatus = (typeof POST_STATUSES)[number];
+
+export const TONE_OPTIONS = ["formal", "friendly", "spicy", "minimal"] as const;
+export type ToneOption = (typeof TONE_OPTIONS)[number];
+
+// ============================================================================
+// Zod Schemas
+// ============================================================================
+
+// Variation history Zod schemas
+export const textVariationSchema = z.object({
+  id: z.string(),
+  hook: z.string(),
+  caption: z.string(),
+  hashtags: z.array(z.string()),
+  feedback: z.string(),
+  tone: z.enum(TONE_OPTIONS).nullable(),
+  createdAt: z.string(),
+  accepted: z.boolean(),
+});
+
+export const aiImageSchema = z.object({
+  type: z.literal("ai-image"),
+  prompt: z
+    .string()
+    .describe(
+      "Detailed photorealistic image generation prompt with lighting, composition, mood, and atmosphere"
+    ),
+});
+
+export const textCardContentSchema = z.discriminatedUnion("variant", [
+  z.object({
+    variant: z.literal("clean-authority"),
+    text: z.string().describe("The main text/headline to display on card"),
+  }),
+  z.object({
+    variant: z.literal("data-card"),
+    text: z.string().describe("The main text/headline to display on card"),
+    stat: z.string().optional().describe("The stat to display on card"),
+    label: z.string().optional().describe("The label to display on card"),
+  }),
+  z.object({
+    variant: z.literal("quote"),
+    text: z.string().describe("The pull quote text to display on card"),
+  }),
+  z.object({
+    variant: z.literal("split"),
+    headline: z.string().describe("The main headline to display on card"),
+    text: z.string().describe("The subheading text to display on card"),
+  }),
+  z.object({
+    variant: z.literal("insight"),
+    text: z.string().describe("The main text/headline to display on card"),
+    category: z.string().describe("The category to display on card"),
+  }),
+  z.object({
+    variant: z.literal("bold-statement"),
+    text: z.string().describe("The main text/headline to display on card"),
+  }),
+  z.object({
+    variant: z.literal("list"),
+    title: z.string().describe("The title to display on card"),
+    items: z.array(z.string()).describe("The items to display on card"),
+  }),
+]);
+
+export const textCardSchema = z.object({
+  type: z.literal("text-card"),
+  content: textCardContentSchema,
+});
+
+export const mediaConfigSchema = z.discriminatedUnion("type", [
+  aiImageSchema,
+  textCardSchema,
+]);
+
+export const imageVariationSchema = z.object({
+  id: z.string(),
+  media: mediaConfigSchema,
+  imageUrl: z.string().nullable(),
+  imageKey: z.string().nullable(),
+  feedback: z.string(),
+  createdAt: z.string(),
+  accepted: z.boolean(),
+});
+
+export const variationHistorySchema = z.object({
+  textVariations: z.array(textVariationSchema),
+  imageVariations: z.array(imageVariationSchema),
+});
+
+// TypeScript types
+export type ImageMedia = z.infer<typeof aiImageSchema>;
+export type TextCardMedia = z.infer<typeof textCardSchema>;
+export type TextCardContent = z.infer<typeof textCardContentSchema>;
+export type MediaConfig = z.infer<typeof mediaConfigSchema>;
+export type TextVariation = z.infer<typeof textVariationSchema>;
+export type ImageVariation = z.infer<typeof imageVariationSchema>;
+export type VariationHistory = z.infer<typeof variationHistorySchema>;
+
+// ============================================================================
 // Auth Tables (better-auth generated)
 // ============================================================================
 
@@ -98,7 +222,10 @@ export const verification = sqliteTable(
 export const userRelations = relations(user, ({ many }) => ({
   sessions: many(session),
   accounts: many(account),
-  posts: many(posts),
+  posts: many(posts, { relationName: "creator" }),
+  approvedPosts: many(posts, { relationName: "approver" }),
+  rejectedPosts: many(posts, { relationName: "rejector" }),
+  postedPosts: many(posts, { relationName: "poster" }),
 }));
 
 export const sessionRelations = relations(session, ({ one }) => ({
@@ -116,54 +243,6 @@ export const accountRelations = relations(account, ({ one }) => ({
 }));
 
 // ============================================================================
-// Enums / Constants
-// ============================================================================
-
-export const IMAGE_STYLES = ["ai-photo", "text-card"] as const;
-export type ImageStyle = (typeof IMAGE_STYLES)[number];
-
-export const POST_STATUSES = [
-  "draft",
-  "approved",
-  "rejected",
-  "posted",
-] as const;
-export type PostStatus = (typeof POST_STATUSES)[number];
-
-export const TONE_OPTIONS = ["formal", "friendly", "spicy", "minimal"] as const;
-export type ToneOption = (typeof TONE_OPTIONS)[number];
-
-// ============================================================================
-// Variation History Types
-// ============================================================================
-
-export interface TextVariation {
-  id: string;
-  hook: string;
-  caption: string;
-  hashtags: string[];
-  feedback: string;
-  tone: ToneOption | null;
-  createdAt: string;
-  accepted: boolean;
-}
-
-export interface ImageVariation {
-  id: string;
-  imagePrompt: string;
-  imageUrl: string | null;
-  imageKey: string | null;
-  feedback: string;
-  createdAt: string;
-  accepted: boolean;
-}
-
-export interface VariationHistory {
-  textVariations: TextVariation[];
-  imageVariations: ImageVariation[];
-}
-
-// ============================================================================
 // Posts Table
 // ============================================================================
 
@@ -175,14 +254,14 @@ export const posts = sqliteTable(
     mainIdea: text("main_idea").notNull(),
     hook: text("hook").notNull(),
     caption: text("caption").notNull(),
-    hashtags: text("hashtags"), // JSON array stored as text
-    imageStyle: text("image_style", { enum: IMAGE_STYLES }).notNull(),
-    imagePrompt: text("image_prompt").notNull(),
+    hashtags: text("hashtags", { mode: "json" }).$type<string[]>(), // JSON array
+    style: text("style", { enum: STYLES }).notNull(),
+    media: text("media", { mode: "json" }).notNull().$type<MediaConfig>(), // JSON MediaConfig
     imageUrl: text("image_url"),
     imageKey: text("image_key"), // R2 object key
     status: text("status", { enum: POST_STATUSES }).notNull().default("draft"),
     batchId: text("batch_id").notNull(),
-    history: text("history"), // JSON storing variation history
+    history: text("history", { mode: "json" }).$type<VariationHistory>(), // JSON storing variation history
     createdBy: text("created_by").references(() => user.id, {
       onDelete: "set null",
     }), // User who generated
@@ -209,81 +288,62 @@ export const postsRelations = relations(posts, ({ one }) => ({
   creator: one(user, {
     fields: [posts.createdBy],
     references: [user.id],
+    relationName: "creator",
   }),
   approver: one(user, {
     fields: [posts.approvedBy],
     references: [user.id],
+    relationName: "approver",
   }),
   rejector: one(user, {
     fields: [posts.rejectedBy],
     references: [user.id],
+    relationName: "rejector",
   }),
   poster: one(user, {
     fields: [posts.postedBy],
     references: [user.id],
+    relationName: "poster",
   }),
 }));
 
 // ============================================================================
-// Zod Schemas
+// Brand Config Table
 // ============================================================================
 
-// Variation history Zod schemas
-export const textVariationSchema = z.object({
-  id: z.string(),
-  hook: z.string(),
-  caption: z.string(),
-  hashtags: z.array(z.string()),
-  feedback: z.string(),
-  tone: z.enum(TONE_OPTIONS).nullable(),
-  createdAt: z.string(),
-  accepted: z.boolean(),
+export const brandConfig = sqliteTable("brand_config", {
+  id: integer("id").primaryKey({ autoIncrement: false }).default(1), // Single row
+  name: text("name").notNull(),
+  persona: text("persona").notNull(),
+  audience: text("audience").notNull(),
+  voiceAdjectives: text("voice_adjectives", { mode: "json" })
+    .notNull()
+    .$type<string[]>(), // JSON array
+  contentPillars: text("content_pillars", { mode: "json" })
+    .notNull()
+    .$type<string[]>(), // JSON array
+  topics: text("topics", { mode: "json" }).notNull().$type<string[]>(), // JSON array
+  bannedPhrases: text("banned_phrases", { mode: "json" })
+    .notNull()
+    .$type<string[]>(), // JSON array
+  postCountPerDay: integer("post_count_per_day").notNull().default(3),
+  primaryColor: text("primary_color").notNull().default("#000000"), // Hex color
+  secondaryColor: text("secondary_color").notNull().default("#666666"), // Hex color
+  tertiaryColor: text("tertiary_color").notNull().default("#999999"), // Hex color
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+    .notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+    .$onUpdate(() => new Date())
+    .notNull(),
 });
-
-export const imageVariationSchema = z.object({
-  id: z.string(),
-  imagePrompt: z.string(),
-  imageUrl: z.string().nullable(),
-  imageKey: z.string().nullable(),
-  feedback: z.string(),
-  createdAt: z.string(),
-  accepted: z.boolean(),
-});
-
-export const variationHistorySchema = z.object({
-  textVariations: z.array(textVariationSchema),
-  imageVariations: z.array(imageVariationSchema),
-});
-
-const emptyHistory: VariationHistory = {
-  textVariations: [],
-  imageVariations: [],
-};
-
-// Helper to parse history JSON
-function parseHistory(val: string | null): VariationHistory {
-  if (!val) return emptyHistory;
-  try {
-    return variationHistorySchema.parse(JSON.parse(val));
-  } catch {
-    return emptyHistory;
-  }
-}
 
 // Schema for selecting posts - validates query results
 export const selectPostSchema = createSelectSchema(posts, {
-  hashtags: z
-    .string()
-    .nullable()
-    .transform((val) => {
-      if (!val) return null;
-      try {
-        return JSON.parse(val) as string[];
-      } catch {
-        return null;
-      }
-    }),
-  history: z.string().nullable().transform(parseHistory),
+  hashtags: z.array(z.string()).nullable(),
+  media: mediaConfigSchema,
+  history: variationHistorySchema.nullable(),
 });
 
 // Schema for inserting posts - validates API input
@@ -293,13 +353,9 @@ export const insertPostSchema = createInsertSchema(posts, {
   mainIdea: z.string().min(1).max(500),
   hook: z.string().min(1).max(300),
   caption: z.string().min(1).max(2200), // Instagram caption limit
-  hashtags: z
-    .array(z.string())
-    .nullable()
-    .optional()
-    .transform((val) => (val ? JSON.stringify(val) : null)),
-  imageStyle: z.enum(IMAGE_STYLES),
-  imagePrompt: z.string().min(1).max(1000),
+  hashtags: z.array(z.string()).nullable().optional(),
+  style: z.enum(STYLES),
+  media: mediaConfigSchema,
   imageUrl: z.string().url().nullable().optional(),
   imageKey: z.string().nullable().optional(),
   status: z.enum(POST_STATUSES).default("draft"),
@@ -315,6 +371,36 @@ export const updatePostSchema = insertPostSchema.partial().extend({
   id: z.string().min(1),
 });
 
+// Brand config Zod schemas
+export const selectBrandConfigSchema = createSelectSchema(brandConfig, {
+  voiceAdjectives: z.array(z.string()),
+  contentPillars: z.array(z.string()),
+  topics: z.array(z.string()),
+  bannedPhrases: z.array(z.string()),
+});
+
+export const insertBrandConfigSchema = createInsertSchema(brandConfig, {
+  name: z.string().min(1).max(100),
+  persona: z.string().min(1).max(500),
+  audience: z.string().min(1).max(500),
+  voiceAdjectives: z.array(z.string()).min(1),
+  contentPillars: z.array(z.string()).min(1),
+  topics: z.array(z.string()).min(1),
+  bannedPhrases: z.array(z.string()),
+  postCountPerDay: z.number().min(1).max(10),
+  primaryColor: z
+    .string()
+    .regex(/^#[0-9A-Fa-f]{6}$/, "Must be a valid hex color"),
+  secondaryColor: z
+    .string()
+    .regex(/^#[0-9A-Fa-f]{6}$/, "Must be a valid hex color"),
+  tertiaryColor: z
+    .string()
+    .regex(/^#[0-9A-Fa-f]{6}$/, "Must be a valid hex color"),
+}).omit({ id: true, createdAt: true, updatedAt: true });
+
+export const updateBrandConfigSchema = insertBrandConfigSchema.partial();
+
 // ============================================================================
 // TypeScript Types
 // ============================================================================
@@ -324,12 +410,19 @@ export type NewPost = typeof posts.$inferInsert;
 export type InsertPost = z.input<typeof insertPostSchema>;
 export type UpdatePost = z.input<typeof updatePostSchema>;
 
-// Parsed post with hashtags as array, history parsed, and creator email from join
-export type ParsedPost = Omit<Post, "hashtags" | "history"> & {
-  hashtags: string[];
-  history: VariationHistory;
+// Parsed post with hashtags as array, media as MediaConfig, history parsed, and creator email from join
+export type ParsedPost = Post & {
   creator: User | null;
   approver: User | null;
   rejector: User | null;
   poster: User | null;
 };
+
+// Brand config types
+export type BrandConfig = typeof brandConfig.$inferSelect;
+export type NewBrandConfig = typeof brandConfig.$inferInsert;
+export type InsertBrandConfig = z.input<typeof insertBrandConfigSchema>;
+export type UpdateBrandConfig = z.input<typeof updateBrandConfigSchema>;
+
+// Parsed brand config with arrays
+export type ParsedBrandConfig = BrandConfig;

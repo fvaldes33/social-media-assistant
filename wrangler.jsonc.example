@@ -29,6 +29,8 @@
 		}
 	],
 	"vars": {
-		"CDN_URL": "https://your-r2-custom-domain.com"
+		"CDN_URL": "https://your-r2-custom-domain.com",
+		"VITE_ALLOWED_EMAIL_DOMAIN": "example.com",
+		"VITE_APP_NAME": "Social Media Manager"
 	}
 }

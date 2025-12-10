@@ -85,12 +85,29 @@ export function ImageRegenerateDialog({
             </div>
           )}
 
-          {/* Current Prompt */}
+          {/* Current Media Configuration */}
           <div className="rounded-md border p-3 bg-muted/50">
             <Label className="text-xs text-muted-foreground">
-              Current prompt
+              Current configuration
             </Label>
-            <p className="text-sm mt-1">{post.imagePrompt}</p>
+            <p className="text-sm mt-1">
+              {post.media.type === "ai-image" ? (
+                post.media.prompt
+              ) : (
+                <>
+                  <span className="font-medium">{post.media.heading}</span>
+                  {post.media.subheading && (
+                    <>
+                      {" - "}
+                      <span>{post.media.subheading}</span>
+                    </>
+                  )}
+                  <span className="text-xs text-muted-foreground block mt-1">
+                    Variant: {post.media.variant}
+                  </span>
+                </>
+              )}
+            </p>
           </div>
 
           {/* Feedback Input */}
