@@ -1,0 +1,11 @@
+# Authentication
+BETTER_AUTH_SECRET=your-secret-key-min-32-chars-generate-with-openssl-rand-base64-32
+
+# AI Model API Keys
+GOOGLE_GENERATIVE_AI_API_KEY=your-google-ai-api-key
+PERPLEXITY_API_KEY=your-perplexity-api-key
+REPLICATE_API_TOKEN=your-replicate-api-token
+OPENAI_API_KEY=your-openai-api-key
+
+# Optional: Other providers (if you configure them in config/llm.json)
+GROQ_API_KEY=your-groq-api-key
